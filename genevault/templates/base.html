@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{% block title %}GeneVault{% endblock %}</title>
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@picocss/pico@2/css/pico.min.css">
+    <script src="https://unpkg.com/htmx.org@2.0.4"></script>
+    <style>
+        :root {
+            --gene-accent: #22d3ee;
+            --gene-accent-dim: #0e7490;
+            --gene-danger: #ef4444;
+            --gene-success: #22c55e;
+            --gene-warning: #f59e0b;
+        }
+
+        nav .brand {
+            font-weight: 700;
+            font-size: 1.3rem;
+            color: var(--gene-accent);
+            text-decoration: none;
+        }
+
+        nav .user-info {
+            display: flex;
+            align-items: center;
+            gap: 1rem;
+            font-size: 0.9rem;
+        }
+
+        nav .user-info span {
+            color: var(--pico-muted-color);
+        }
+
+        .flash-messages {
+            margin-bottom: 1rem;
+        }
+
+        .flash-messages .flash {
+            padding: 0.75rem 1rem;
+            border-radius: 6px;
+            margin-bottom: 0.5rem;
+            font-size: 0.9rem;
+        }
+
+        .flash.success {
+            background: rgba(34, 197, 94, 0.15);
+            border: 1px solid var(--gene-success);
+            color: var(--gene-success);
+        }
+
+        .flash.error {
+            background: rgba(239, 68, 68, 0.15);
+            border: 1px solid var(--gene-danger);
+            color: var(--gene-danger);
+        }
+
+        .flash.info {
+            background: rgba(34, 211, 238, 0.15);
+            border: 1px solid var(--gene-accent);
+            color: var(--gene-accent);
+        }
+
+        .flash.warning {
+            background: rgba(245, 158, 11, 0.15);
+            border: 1px solid var(--gene-warning);
+            color: var(--gene-warning);
+        }
+
+        footer {
+            text-align: center;
+            padding: 2rem 0;
+            font-size: 0.8rem;
+            color: var(--pico-muted-color);
+            border-top: 1px solid var(--pico-muted-border-color);
+            margin-top: 3rem;
+        }
+
+        footer .disclaimer {
+            max-width: 600px;
+            margin: 0 auto;
+            line-height: 1.5;
+        }
+
+        @media print {
+            nav, footer, .no-print { display: none !important; }
+            main { padding: 0 !important; }
+        }
+
+        {% block extra_css %}{% endblock %}
+    </style>
+</head>
+<body>
+    <nav class="container">
+        <ul>
+            <li><a href="/" class="brand">GeneVault</a></li>
+        </ul>
+        <ul>
+            {% if user %}
+            <li>
+                <div class="user-info">
+                    <span>{{ user.display_name }}</span>
+                    <a href="/logout" role="button" class="outline secondary" style="padding: 0.3rem 0.8rem; font-size: 0.85rem;">Logout</a>
+                </div>
+            </li>
+            {% endif %}
+        </ul>
+    </nav>
+
+    <main class="container">
+        {% if messages %}
+        <div class="flash-messages">
+            {% for category, message in messages %}
+            <div class="flash {{ category }}">{{ message }}</div>
+            {% endfor %}
+        </div>
+        {% endif %}
+
+        {% block content %}{% endblock %}
+    </main>
+
+    <footer class="container">
+        <div class="disclaimer">
+            GeneVault is for informational purposes only. This is not medical advice.
+            Always consult a qualified healthcare provider before making health decisions
+            based on genetic information.
+        </div>
+    </footer>
+
+    {% block extra_js %}{% endblock %}
+</body>
+</html>

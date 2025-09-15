@@ -1,0 +1,181 @@
+{% extends "base.html" %}
+
+{% block title %}Admin Panel - GeneVault{% endblock %}
+
+{% block extra_css %}
+<style>
+    .admin-header h2 { margin-bottom: 0.25rem; }
+
+    .admin-header p {
+        color: var(--pico-muted-color);
+        margin-bottom: 2rem;
+    }
+
+    section { margin-bottom: 3rem; }
+
+    section h3 {
+        border-bottom: 1px solid var(--pico-muted-border-color);
+        padding-bottom: 0.5rem;
+        margin-bottom: 1rem;
+    }
+
+    .invite-form {
+        display: flex;
+        gap: 0.75rem;
+        align-items: flex-end;
+        flex-wrap: wrap;
+        margin-bottom: 1.5rem;
+    }
+
+    .invite-form label { margin-bottom: 0; }
+
+    .invite-form .field {
+        flex: 1;
+        min-width: 200px;
+    }
+
+    .invite-form .field input { margin-bottom: 0; }
+    .invite-form button { margin-bottom: 0; white-space: nowrap; }
+
+    .invite-result {
+        padding: 0.75rem 1rem;
+        background: rgba(34, 197, 94, 0.1);
+        border: 1px solid var(--gene-success);
+        border-radius: 8px;
+        margin-bottom: 1rem;
+        display: flex;
+        align-items: center;
+        gap: 0.75rem;
+        flex-wrap: wrap;
+    }
+
+    .invite-result code {
+        flex: 1;
+        font-size: 0.85rem;
+        word-break: break-all;
+    }
+
+    .table-responsive { overflow-x: auto; }
+
+    table { font-size: 0.9rem; }
+
+    .delete-btn {
+        background: transparent;
+        border: 1px solid var(--gene-danger);
+        color: var(--gene-danger);
+        padding: 0.25rem 0.6rem;
+        font-size: 0.75rem;
+        cursor: pointer;
+        border-radius: 4px;
+    }
+
+    .delete-btn:hover { background: rgba(239, 68, 68, 0.15); }
+
+    .empty-state {
+        text-align: center;
+        padding: 1.5rem;
+        color: var(--pico-muted-color);
+        font-size: 0.9rem;
+    }
+</style>
+{% endblock %}
+
+{% block content %}
+<div class="admin-header">
+    <h2>Admin Panel</h2>
+    <p>Manage users and invite links</p>
+</div>
+
+<section>
+    <h3>Create Invite</h3>
+    <form class="invite-form" method="post" action="/admin/invite">
+        <div class="field">
+            <label for="invite-email">Email (optional)</label>
+            <input type="email" id="invite-email" name="email"
+                   placeholder="Lock invite to a specific email">
+        </div>
+        <button type="submit">Create Invite Link</button>
+    </form>
+
+    {% if request.query_params.get('invite_url') %}
+    <div class="invite-result">
+        <strong>Invite link:</strong>
+        <code>{{ request.query_params.get('invite_url') }}</code>
+    </div>
+    {% endif %}
+</section>
+
+<section>
+    <h3>Invites</h3>
+    {% if invites %}
+    <div class="table-responsive">
+        <table>
+            <thead>
+                <tr>
+                    <th>Token</th>
+                    <th>Email</th>
+                    <th>Status</th>
+                    <th>Expires</th>
+                    <th>Created</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for inv in invites %}
+                <tr>
+                    <td><code style="font-size: 0.8rem;">{{ inv.id[:8] }}...</code></td>
+                    <td>{{ inv.email or "-" }}</td>
+                    <td>{{ "Used" if inv.used_by else "Pending" }}</td>
+                    <td>{{ inv.expires_at.strftime('%b %d, %Y') }}</td>
+                    <td>{{ inv.created_at.strftime('%b %d, %Y') }}</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% else %}
+    <p class="empty-state">No invites created yet.</p>
+    {% endif %}
+</section>
+
+<section>
+    <h3>Users</h3>
+    {% if users %}
+    <div class="table-responsive">
+        <table>
+            <thead>
+                <tr>
+                    <th>Name</th>
+                    <th>Email</th>
+                    <th>Admin</th>
+                    <th>Joined</th>
+                    <th>Last Login</th>
+                    <th></th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for u in users %}
+                <tr>
+                    <td>{{ u.display_name }}</td>
+                    <td>{{ u.email }}</td>
+                    <td>{{ "Yes" if u.is_admin else "No" }}</td>
+                    <td>{{ u.created_at.strftime('%b %d, %Y') }}</td>
+                    <td>{{ u.last_login.strftime('%b %d, %Y %H:%M') if u.last_login else "Never" }}</td>
+                    <td>
+                        {% if u.id != user.id %}
+                        <form method="post" action="/admin/delete-user/{{ u.id }}"
+                              style="margin: 0; display: inline;"
+                              onsubmit="return confirm('Delete user {{ u.display_name }}? Their data will be moved to trash.');">
+                            <button type="submit" class="delete-btn">Delete</button>
+                        </form>
+                        {% endif %}
+                    </td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% else %}
+    <p class="empty-state">No users registered yet.</p>
+    {% endif %}
+</section>
+{% endblock %}

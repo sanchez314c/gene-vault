@@ -1,0 +1,82 @@
+{% extends "base.html" %}
+
+{% block title %}Create Account - GeneVault{% endblock %}
+
+{% block extra_css %}
+<style>
+    .register-container {
+        max-width: 480px;
+        margin: 2rem auto;
+    }
+
+    .register-container h2 {
+        text-align: center;
+        margin-bottom: 0.5rem;
+    }
+
+    .register-container .subtitle {
+        text-align: center;
+        color: var(--pico-muted-color);
+        margin-bottom: 2rem;
+        font-size: 0.95rem;
+    }
+
+    .invite-info {
+        background: rgba(34, 211, 238, 0.08);
+        border: 1px solid var(--gene-accent-dim);
+        border-radius: 8px;
+        padding: 1rem 1.25rem;
+        margin-bottom: 1.5rem;
+        font-size: 0.9rem;
+    }
+
+    .invite-info strong {
+        color: var(--gene-accent);
+    }
+
+    .password-hint {
+        font-size: 0.8rem;
+        color: var(--pico-muted-color);
+        margin-top: -0.5rem;
+        margin-bottom: 1rem;
+    }
+</style>
+{% endblock %}
+
+{% block content %}
+<div class="register-container">
+    <h2>Create Your Account</h2>
+    <p class="subtitle">Set up your GeneVault account to start exploring your genetic data</p>
+
+    {% if error %}
+    <div class="flash error">{{ error }}</div>
+    {% endif %}
+
+    <article>
+        <form method="post" action="/register">
+            <input type="hidden" name="token" value="{{ token }}">
+
+            <label for="display_name">Display Name</label>
+            <input type="text" id="display_name" name="display_name"
+                   placeholder="How you'd like to be called" required autofocus>
+
+            <label for="email">Email Address</label>
+            <input type="email" id="email" name="email"
+                   placeholder="you@example.com" required autocomplete="email"
+                   {% if invite_email %}value="{{ invite_email }}" readonly{% endif %}>
+
+            <label for="password">Password</label>
+            <input type="password" id="password" name="password"
+                   placeholder="Choose a strong password" required
+                   autocomplete="new-password" minlength="8">
+            <p class="password-hint">At least 8 characters. Mix letters, numbers, and symbols.</p>
+
+            <button type="submit">Create Account</button>
+        </form>
+    </article>
+
+    <p style="text-align: center; font-size: 0.9rem;">
+        Already have an account? <a href="/login">Sign in</a>
+    </p>
+</div>
+{% endblock %}

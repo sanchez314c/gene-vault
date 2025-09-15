@@ -1,0 +1,60 @@
+{% extends "base.html" %}
+
+{% block title %}Sign In - GeneVault{% endblock %}
+
+{% block extra_css %}
+<style>
+    .login-container {
+        max-width: 420px;
+        margin: 3rem auto;
+    }
+
+    .login-container h2 {
+        text-align: center;
+        margin-bottom: 0.5rem;
+    }
+
+    .login-container .subtitle {
+        text-align: center;
+        color: var(--pico-muted-color);
+        margin-bottom: 2rem;
+        font-size: 0.95rem;
+    }
+
+    .login-footer {
+        text-align: center;
+        margin-top: 1.5rem;
+        font-size: 0.9rem;
+        color: var(--pico-muted-color);
+    }
+</style>
+{% endblock %}
+
+{% block content %}
+<div class="login-container">
+    <h2>Welcome Back</h2>
+    <p class="subtitle">Sign in to access your genetic health data</p>
+
+    {% if error %}
+    <div class="flash error">{{ error }}</div>
+    {% endif %}
+
+    <article>
+        <form method="post" action="/login">
+            <label for="email">Email Address</label>
+            <input type="email" id="email" name="email" placeholder="you@example.com"
+                   required autocomplete="email" autofocus>
+
+            <label for="password">Password</label>
+            <input type="password" id="password" name="password" placeholder="Your password"
+                   required autocomplete="current-password">
+
+            <button type="submit">Sign In</button>
+        </form>
+    </article>
+
+    <p class="login-footer">
+        Have an invite? <strong>Register here</strong> using the invite link you received.
+    </p>
+</div>
+{% endblock %}

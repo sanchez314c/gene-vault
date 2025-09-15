@@ -1,0 +1,104 @@
+{% extends "base.html" %}
+
+{% block title %}Analysis Progress - GeneVault{% endblock %}
+
+{% block extra_css %}
+<style>
+    .progress-container {
+        max-width: 600px;
+        margin: 2rem auto;
+    }
+
+    .progress-bar-track {
+        height: 24px;
+        background: rgba(255, 255, 255, 0.08);
+        border-radius: 12px;
+        overflow: hidden;
+        margin-bottom: 1rem;
+    }
+
+    .progress-bar-fill {
+        height: 100%;
+        background: linear-gradient(90deg, var(--gene-accent-dim), var(--gene-accent));
+        transition: width 0.5s ease;
+        border-radius: 12px;
+    }
+
+    .progress-info {
+        display: flex;
+        justify-content: space-between;
+        margin-bottom: 1rem;
+    }
+
+    .progress-stats {
+        display: flex;
+        gap: 2rem;
+        color: var(--pico-muted-color);
+        font-size: 0.9rem;
+        margin-top: 1rem;
+    }
+</style>
+{% endblock %}
+
+{% block content %}
+<div class="progress-container">
+    <h2>Analysis in Progress</h2>
+
+    <div class="progress-bar-track">
+        <div class="progress-bar-fill" id="progressBar" style="width: {{ analysis.progress_pct }}%"></div>
+    </div>
+    <div class="progress-info">
+        <span id="progressPct">{{ "%.0f"|format(analysis.progress_pct) }}%</span>
+        <span id="progressStep">{{ analysis.current_step }}</span>
+    </div>
+    <div class="progress-stats">
+        <span>Matched SNPs: <strong id="matchedSnps">{{ analysis.matched_snps }}</strong></span>
+        <span>Significant: <strong id="significantSnps">{{ analysis.significant_snps }}</strong></span>
+    </div>
+    <div id="errorBox" class="flash error" style="display:none; margin-top: 1rem;"></div>
+</div>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+(function() {
+    var analysisId = "{{ analysis.id }}";
+    var progressBar = document.getElementById('progressBar');
+    var progressPct = document.getElementById('progressPct');
+    var progressStep = document.getElementById('progressStep');
+    var matchedSnps = document.getElementById('matchedSnps');
+    var significantSnps = document.getElementById('significantSnps');
+    var errorBox = document.getElementById('errorBox');
+
+    var evtSource = new EventSource('/api/analysis/' + analysisId + '/progress');
+
+    evtSource.onmessage = function(event) {
+        var data = JSON.parse(event.data);
+
+        if (data.error) {
+            errorBox.textContent = data.error;
+            errorBox.style.display = 'block';
+            evtSource.close();
+            return;
+        }
+
+        progressBar.style.width = data.progress + '%';
+        progressPct.textContent = Math.round(data.progress) + '%';
+        progressStep.textContent = data.step;
+        matchedSnps.textContent = data.matched_snps;
+        significantSnps.textContent = data.significant_snps;
+
+        if (data.redirect) {
+            evtSource.close();
+            setTimeout(function() {
+                window.location.href = data.redirect;
+            }, 1000);
+        }
+    };
+
+    evtSource.onerror = function() {
+        evtSource.close();
+    };
+})();
+</script>
+{% endblock %}

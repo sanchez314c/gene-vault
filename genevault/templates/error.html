@@ -1,0 +1,11 @@
+{% extends "base.html" %}
+
+{% block title %}{{ title }} - GeneVault{% endblock %}
+
+{% block content %}
+<div style="max-width: 500px; margin: 3rem auto; text-align: center;">
+    <h2>{{ title }}</h2>
+    <p style="color: var(--pico-muted-color); margin-bottom: 2rem;">{{ message }}</p>
+    <a href="/login" role="button">Go to Login</a>
+</div>
+{% endblock %}

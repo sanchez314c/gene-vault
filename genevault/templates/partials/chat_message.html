@@ -1,0 +1,8 @@
+<div class="message {{ role }}">
+    <div class="role-label">{{ "You" if role == "user" else "GeneVault AI" }}</div>
+    {% if role == "user" %}
+    <p>{{ content }}</p>
+    {% else %}
+    {{ content_html|safe }}
+    {% endif %}
+</div>

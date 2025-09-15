@@ -1,0 +1,142 @@
+{% extends "base.html" %}
+
+{% block title %}Reports - GeneVault{% endblock %}
+
+{% block extra_css %}
+<style>
+    .report-header {
+        display: flex;
+        justify-content: space-between;
+        align-items: flex-start;
+        flex-wrap: wrap;
+        gap: 1rem;
+        margin-bottom: 1.5rem;
+    }
+
+    .report-header h2 { margin: 0; }
+
+    .report-meta {
+        font-size: 0.85rem;
+        color: var(--pico-muted-color);
+    }
+
+    .report-actions {
+        display: flex;
+        gap: 0.75rem;
+        flex-wrap: wrap;
+    }
+
+    .report-actions a {
+        font-size: 0.85rem;
+        padding: 0.4rem 1rem;
+    }
+
+    .tab-bar {
+        display: flex;
+        border-bottom: 2px solid var(--pico-muted-border-color);
+        margin-bottom: 2rem;
+        gap: 0;
+    }
+
+    .tab-bar a.tab-link {
+        background: none;
+        border: none;
+        border-bottom: 3px solid transparent;
+        padding: 0.75rem 1.25rem;
+        color: var(--pico-muted-color);
+        cursor: pointer;
+        font-size: 0.95rem;
+        font-weight: 500;
+        margin-bottom: -2px;
+        transition: color 0.2s, border-color 0.2s;
+        text-decoration: none;
+    }
+
+    .tab-bar a.tab-link:hover { color: var(--pico-color); }
+
+    .tab-bar a.tab-link.active {
+        color: var(--gene-accent);
+        border-bottom-color: var(--gene-accent);
+    }
+
+    .report-body {
+        line-height: 1.7;
+        font-size: 0.95rem;
+    }
+
+    .report-body h1, .report-body h2, .report-body h3 {
+        margin-top: 1.5rem;
+    }
+
+    .report-body table { font-size: 0.9rem; }
+    .report-body ul, .report-body ol { padding-left: 1.5rem; }
+
+    .tab-footer {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 1rem;
+        margin-top: 2rem;
+        padding-top: 1rem;
+        border-top: 1px solid var(--pico-muted-border-color);
+    }
+
+    .tab-footer .meta {
+        font-size: 0.8rem;
+        color: var(--pico-muted-color);
+    }
+
+    @media print {
+        .tab-bar, .report-actions, .tab-footer a { display: none !important; }
+    }
+</style>
+{% endblock %}
+
+{% block content %}
+<div class="report-header">
+    <div>
+        <h2>Health Reports</h2>
+        {% if analysis %}
+        <p class="report-meta">Analysis completed</p>
+        {% endif %}
+    </div>
+    <div class="report-actions no-print">
+        {% if analysis %}
+        <a href="/chat/{{ analysis.genome_id }}" role="button" class="outline">Chat About This</a>
+        {% endif %}
+        <a href="/" role="button" class="outline secondary">Back to Dashboard</a>
+    </div>
+</div>
+
+<div class="tab-bar no-print">
+    {% for r in all_reports %}
+    <a href="/report/{{ r.id }}"
+       class="tab-link {% if r.id == report.id %}active{% endif %}">
+        {{ r.report_type | title }}
+    </a>
+    {% endfor %}
+</div>
+
+<article>
+    <div class="report-body">
+        {{ report.content_html|safe }}
+    </div>
+
+    <div class="tab-footer">
+        <div class="meta">
+            Generated {{ report.created_at.strftime('%B %d, %Y at %H:%M') }}
+            {% if report.model_used %} | Model: {{ report.model_used }}{% endif %}
+            {% if report.token_count %} | Tokens: {{ report.token_count }}{% endif %}
+        </div>
+        <div class="no-print">
+            {% if report.pdf_path %}
+            <a href="/report/{{ report.id }}/pdf" download role="button" class="outline"
+               style="font-size: 0.85rem; padding: 0.4rem 1rem;">
+                Download PDF
+            </a>
+            {% endif %}
+        </div>
+    </div>
+</article>
+{% endblock %}

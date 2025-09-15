@@ -1,0 +1,223 @@
+{% extends "base.html" %}
+
+{% block title %}Upload Genome - GeneVault{% endblock %}
+
+{% block extra_css %}
+<style>
+    .upload-container {
+        max-width: 600px;
+        margin: 2rem auto;
+    }
+
+    .drop-zone {
+        border: 2px dashed var(--pico-muted-border-color);
+        border-radius: 12px;
+        padding: 3rem 2rem;
+        text-align: center;
+        cursor: pointer;
+        transition: border-color 0.2s, background 0.2s;
+        margin-bottom: 1.5rem;
+    }
+
+    .drop-zone:hover,
+    .drop-zone.dragover {
+        border-color: var(--gene-accent);
+        background: rgba(34, 211, 238, 0.05);
+    }
+
+    .drop-zone .icon {
+        font-size: 3rem;
+        display: block;
+        margin-bottom: 1rem;
+    }
+
+    .drop-zone p {
+        margin: 0.3rem 0;
+        color: var(--pico-muted-color);
+    }
+
+    .drop-zone .primary-text {
+        font-size: 1.1rem;
+        color: var(--pico-color);
+        font-weight: 500;
+    }
+
+    .file-selected {
+        display: none;
+        align-items: center;
+        gap: 0.75rem;
+        padding: 0.75rem 1rem;
+        background: rgba(34, 197, 94, 0.1);
+        border: 1px solid var(--gene-success);
+        border-radius: 8px;
+        margin-bottom: 1.5rem;
+        font-size: 0.9rem;
+    }
+
+    .file-selected.visible { display: flex; }
+
+    .file-selected .filename { flex: 1; font-weight: 500; }
+
+    .file-selected .filesize {
+        color: var(--pico-muted-color);
+        font-size: 0.8rem;
+    }
+
+    .file-selected .remove-file {
+        color: var(--gene-danger);
+        cursor: pointer;
+        background: none;
+        border: none;
+        font-size: 1.2rem;
+        padding: 0;
+        line-height: 1;
+    }
+
+    .format-info { margin-top: 2rem; }
+
+    .format-info h4 {
+        margin-bottom: 0.5rem;
+        font-size: 0.95rem;
+    }
+
+    .format-list {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.5rem;
+        margin-bottom: 1rem;
+    }
+
+    .format-tag {
+        background: rgba(34, 211, 238, 0.1);
+        border: 1px solid var(--gene-accent-dim);
+        border-radius: 6px;
+        padding: 0.3rem 0.7rem;
+        font-size: 0.8rem;
+        color: var(--gene-accent);
+    }
+
+    .upload-notes {
+        font-size: 0.85rem;
+        color: var(--pico-muted-color);
+        line-height: 1.6;
+    }
+
+    .upload-notes li { margin-bottom: 0.3rem; }
+</style>
+{% endblock %}
+
+{% block content %}
+<div class="upload-container">
+    <h2>Upload Your Genome</h2>
+    <p style="color: var(--pico-muted-color); margin-bottom: 2rem;">
+        Upload your raw DNA data file and we'll analyze your genetic variants.
+    </p>
+
+    <form method="post" action="/upload" enctype="multipart/form-data" id="upload-form">
+        <div class="drop-zone" id="drop-zone">
+            <span class="icon">&#128267;</span>
+            <p class="primary-text">Drag and drop your DNA file here</p>
+            <p>or click to browse files</p>
+            <p style="font-size: 0.8rem; margin-top: 0.5rem;">.txt or .csv files up to 50MB</p>
+        </div>
+
+        <input type="file" name="file" id="file-input"
+               accept=".txt,.csv,.tsv,.vcf,.zip,.gz"
+               style="display: none;" required>
+
+        <div class="file-selected" id="file-selected">
+            <span class="filename" id="selected-filename"></span>
+            <span class="filesize" id="selected-filesize"></span>
+            <button type="button" class="remove-file" id="remove-file" title="Remove file">&times;</button>
+        </div>
+
+        <button type="submit" id="submit-btn" disabled style="width: 100%;">Upload and Analyze</button>
+    </form>
+
+    <div class="format-info">
+        <h4>Supported Testing Services</h4>
+        <div class="format-list">
+            <span class="format-tag">23andMe</span>
+            <span class="format-tag">AncestryDNA</span>
+            <span class="format-tag">MyHeritage</span>
+            <span class="format-tag">LivingDNA</span>
+            <span class="format-tag">FamilyTreeDNA</span>
+        </div>
+
+        <h4>How to get your file</h4>
+        <ul class="upload-notes">
+            <li>Log into your DNA testing service's website</li>
+            <li>Find the "Download Raw Data" or "Export DNA" option (usually in Settings or Account)</li>
+            <li>Download the raw data file (it'll be a .txt or .csv file)</li>
+            <li>Upload that file here. We'll detect the format automatically.</li>
+        </ul>
+    </div>
+</div>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+(function() {
+    const dropZone = document.getElementById('drop-zone');
+    const fileInput = document.getElementById('file-input');
+    const fileSelected = document.getElementById('file-selected');
+    const selectedFilename = document.getElementById('selected-filename');
+    const selectedFilesize = document.getElementById('selected-filesize');
+    const removeFile = document.getElementById('remove-file');
+    const submitBtn = document.getElementById('submit-btn');
+
+    function formatSize(bytes) {
+        if (bytes < 1024) return bytes + ' B';
+        if (bytes < 1048576) return (bytes / 1024).toFixed(1) + ' KB';
+        return (bytes / 1048576).toFixed(1) + ' MB';
+    }
+
+    function showFile(file) {
+        if (file.size > 50 * 1024 * 1024) {
+            alert('File is too large. Maximum size is 50MB.');
+            return;
+        }
+        selectedFilename.textContent = file.name;
+        selectedFilesize.textContent = formatSize(file.size);
+        fileSelected.classList.add('visible');
+        dropZone.style.display = 'none';
+        submitBtn.disabled = false;
+    }
+
+    function clearFile() {
+        fileInput.value = '';
+        fileSelected.classList.remove('visible');
+        dropZone.style.display = 'block';
+        submitBtn.disabled = true;
+    }
+
+    dropZone.addEventListener('click', function() { fileInput.click(); });
+
+    dropZone.addEventListener('dragover', function(e) {
+        e.preventDefault();
+        dropZone.classList.add('dragover');
+    });
+
+    dropZone.addEventListener('dragleave', function() {
+        dropZone.classList.remove('dragover');
+    });
+
+    dropZone.addEventListener('drop', function(e) {
+        e.preventDefault();
+        dropZone.classList.remove('dragover');
+        if (e.dataTransfer.files.length > 0) {
+            fileInput.files = e.dataTransfer.files;
+            showFile(e.dataTransfer.files[0]);
+        }
+    });
+
+    fileInput.addEventListener('change', function() {
+        if (fileInput.files.length > 0) {
+            showFile(fileInput.files[0]);
+        }
+    });
+
+    removeFile.addEventListener('click', clearFile);
+})();
+</script>
+{% endblock %}

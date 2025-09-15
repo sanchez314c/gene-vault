@@ -1,0 +1,189 @@
+{% extends "base.html" %}
+
+{% block title %}Analysis in Progress - GeneVault{% endblock %}
+
+{% block extra_css %}
+<style>
+    .progress-container {
+        max-width: 600px;
+        margin: 3rem auto;
+        text-align: center;
+    }
+
+    .progress-container h2 {
+        margin-bottom: 0.5rem;
+    }
+
+    .progress-subtitle {
+        color: var(--pico-muted-color);
+        margin-bottom: 2.5rem;
+    }
+
+    .analyzing-indicator {
+        display: inline-flex;
+        gap: 6px;
+        margin-bottom: 2rem;
+    }
+
+    .analyzing-indicator span {
+        width: 10px;
+        height: 10px;
+        border-radius: 50%;
+        background: var(--gene-accent);
+        animation: pulse-dot 1.4s ease-in-out infinite;
+    }
+
+    .analyzing-indicator span:nth-child(2) { animation-delay: 0.2s; }
+    .analyzing-indicator span:nth-child(3) { animation-delay: 0.4s; }
+    .analyzing-indicator span:nth-child(4) { animation-delay: 0.6s; }
+
+    @keyframes pulse-dot {
+        0%, 80%, 100% { opacity: 0.2; transform: scale(0.8); }
+        40% { opacity: 1; transform: scale(1.2); }
+    }
+
+    .progress-bar-wrapper {
+        margin-bottom: 1.5rem;
+    }
+
+    .progress-bar-wrapper progress {
+        width: 100%;
+        height: 1.5rem;
+    }
+
+    .progress-percent {
+        font-size: 1.5rem;
+        font-weight: 700;
+        color: var(--gene-accent);
+        margin-bottom: 0.5rem;
+    }
+
+    .step-name {
+        font-size: 1.15rem;
+        font-weight: 600;
+        margin-bottom: 0.3rem;
+    }
+
+    .step-detail {
+        color: var(--pico-muted-color);
+        font-size: 0.9rem;
+    }
+
+    .progress-complete {
+        display: none;
+    }
+
+    .progress-complete.visible {
+        display: block;
+    }
+
+    .progress-complete p {
+        color: var(--gene-success);
+        font-size: 1.1rem;
+        font-weight: 600;
+    }
+
+    .progress-error {
+        display: none;
+    }
+
+    .progress-error.visible {
+        display: block;
+        color: var(--gene-danger);
+        margin-top: 1rem;
+    }
+</style>
+{% endblock %}
+
+{% block content %}
+<div class="progress-container">
+    <h2>Analyzing Your Genome</h2>
+    <p class="progress-subtitle">This usually takes a few minutes. You can leave this page and come back.</p>
+
+    <div class="analyzing-indicator" id="analyzing-dots">
+        <span></span><span></span><span></span><span></span>
+    </div>
+
+    <div class="progress-percent" id="progress-percent">0%</div>
+
+    <div class="progress-bar-wrapper">
+        <progress id="progress-bar" value="0" max="100"></progress>
+    </div>
+
+    <p class="step-name" id="step-name">Preparing analysis...</p>
+    <p class="step-detail" id="step-detail">Starting up</p>
+
+    <div class="progress-complete" id="progress-complete">
+        <p>Analysis complete!</p>
+        <a href="/reports/{{ genome_id }}" role="button" style="margin-top: 1rem;">View Your Reports</a>
+    </div>
+
+    <div class="progress-error" id="progress-error">
+        <p>Something went wrong during analysis. Please try again or contact support.</p>
+        <a href="/dashboard" role="button" class="outline secondary" style="margin-top: 1rem;">Back to Dashboard</a>
+    </div>
+</div>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+(function() {
+    var analysisId = "{{ analysis_id }}";
+    var progressBar = document.getElementById('progress-bar');
+    var progressPercent = document.getElementById('progress-percent');
+    var stepName = document.getElementById('step-name');
+    var stepDetail = document.getElementById('step-detail');
+    var analysingDots = document.getElementById('analyzing-dots');
+    var completeSection = document.getElementById('progress-complete');
+    var errorSection = document.getElementById('progress-error');
+
+    var evtSource = new EventSource('/api/analysis/' + analysisId + '/progress');
+
+    evtSource.onmessage = function(event) {
+        var data = JSON.parse(event.data);
+
+        var progress = data.progress || 0;
+        progressBar.value = progress;
+        progressPercent.textContent = progress + '%';
+
+        if (data.step) {
+            stepName.textContent = data.step;
+        }
+
+        if (data.detail) {
+            stepDetail.textContent = data.detail;
+        }
+
+        if (data.status === 'complete') {
+            evtSource.close();
+            analysingDots.style.display = 'none';
+            completeSection.classList.add('visible');
+            progressPercent.textContent = '100%';
+            progressBar.value = 100;
+            stepName.textContent = 'Done!';
+            stepDetail.textContent = '';
+
+            setTimeout(function() {
+                window.location.href = '/reports/' + (data.genome_id || '{{ genome_id }}');
+            }, 2000);
+        }
+
+        if (data.status === 'failed') {
+            evtSource.close();
+            analysingDots.style.display = 'none';
+            errorSection.classList.add('visible');
+            stepName.textContent = 'Analysis failed';
+            stepDetail.textContent = data.detail || 'An unexpected error occurred.';
+        }
+    };
+
+    evtSource.onerror = function() {
+        evtSource.close();
+        errorSection.classList.add('visible');
+        analysingDots.style.display = 'none';
+        stepName.textContent = 'Connection lost';
+        stepDetail.textContent = 'Refresh the page to check status.';
+    };
+})();
+</script>
+{% endblock %}

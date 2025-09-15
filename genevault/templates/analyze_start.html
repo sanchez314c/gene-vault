@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+
+{% block title %}Analyze - GeneVault{% endblock %}
+
+{% block content %}
+<h2>Analyze Genome</h2>
+
+<article style="max-width: 500px;">
+    <header><strong>{{ genome.filename }}</strong></header>
+    <table>
+        <tr><td>Format</td><td>{{ genome.format }}</td></tr>
+        <tr><td>SNP Count</td><td>{{ "{:,}".format(genome.snp_count) if genome.snp_count else "Pending" }}</td></tr>
+        <tr><td>Parse Status</td><td>{{ genome.parse_status }}</td></tr>
+        <tr><td>Uploaded</td><td>{{ genome.upload_date.strftime('%b %d, %Y %H:%M') }}</td></tr>
+        <tr><td>File Hash</td><td><code style="font-size: 0.8rem;">{{ genome.file_hash[:16] }}...</code></td></tr>
+    </table>
+    <footer>
+        <form method="post" action="/analyze/{{ genome.id }}" style="margin: 0;">
+            <button type="submit">Start Analysis</button>
+        </form>
+    </footer>
+</article>
+{% endblock %}
