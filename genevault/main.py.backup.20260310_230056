@@ -1,0 +1,870 @@
+import asyncio
+import hashlib
+import json
+import logging
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+
+import aiofiles
+import markdown
+from fastapi import Depends, FastAPI, Form, HTTPException, Request, UploadFile
+from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from fastapi.templating import Jinja2Templates
+from sqlalchemy import delete, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from genevault import __version__
+from genevault.auth import (
+    SESSION_COOKIE,
+    create_invite,
+    create_session,
+    get_current_user,
+    hash_password,
+    require_admin,
+    require_auth,
+    validate_invite,
+    verify_password,
+)
+from genevault.config import settings
+from genevault.database import get_db, init_db
+from genevault.models import Analysis, ChatMessage, Genome, Invite, Report, Session, User
+
+logger = logging.getLogger("genevault")
+
+app = FastAPI(title="GeneVault", version=__version__)
+
+# Mount static files
+static_dir = Path(__file__).parent / "static"
+static_dir.mkdir(exist_ok=True)
+app.mount("/static", StaticFiles(directory=str(static_dir)), name="static")
+
+# Templates
+templates_dir = Path(__file__).parent / "templates"
+templates_dir.mkdir(exist_ok=True)
+templates = Jinja2Templates(directory=str(templates_dir))
+
+
+# ---------------------------------------------------------------------------
+# Startup
+# ---------------------------------------------------------------------------
+
+@app.on_event("startup")
+async def on_startup():
+    await init_db()
+    await _ensure_admin_user()
+
+
+async def _ensure_admin_user():
+    from genevault.database import async_session_factory
+
+    async with async_session_factory() as db:
+        result = await db.execute(select(User).where(User.is_admin.is_(True)))
+        admin = result.scalar_one_or_none()
+        if admin is None:
+            admin = User(
+                id=str(uuid.uuid4()),
+                email=settings.ADMIN_EMAIL,
+                display_name="Admin",
+                password_hash=hash_password("changeme"),
+                is_admin=True,
+            )
+            db.add(admin)
+            await db.commit()
+            logger.info("Created default admin user: %s", settings.ADMIN_EMAIL)
+
+
+# ---------------------------------------------------------------------------
+# AUTH ROUTES
+# ---------------------------------------------------------------------------
+
+@app.get("/login", response_class=HTMLResponse)
+async def login_page(request: Request, error: str = ""):
+    if not settings.AUTH_ENABLED:
+        return RedirectResponse(url="/", status_code=303)
+    return templates.TemplateResponse("login.html", {
+        "request": request,
+        "error": error,
+        "version": __version__,
+    })
+
+
+@app.post("/login")
+async def login_submit(
+    request: Request,
+    email: str = Form(...),
+    password: str = Form(...),
+    db: AsyncSession = Depends(get_db),
+):
+    result = await db.execute(select(User).where(User.email == email))
+    user = result.scalar_one_or_none()
+
+    if user is None or not verify_password(password, user.password_hash):
+        return templates.TemplateResponse("login.html", {
+            "request": request,
+            "error": "Invalid email or password.",
+            "version": __version__,
+        }, status_code=401)
+
+    user.last_login = datetime.now(timezone.utc)
+    await db.commit()
+
+    token = await create_session(user.id, db)
+    response = RedirectResponse(url="/", status_code=303)
+    response.set_cookie(
+        key=SESSION_COOKIE,
+        value=token,
+        httponly=True,
+        samesite="strict",
+        max_age=86400,
+    )
+    return response
+
+
+@app.get("/logout")
+async def logout(request: Request, db: AsyncSession = Depends(get_db)):
+    token = request.cookies.get(SESSION_COOKIE)
+    if token:
+        await db.execute(delete(Session).where(Session.id == token))
+        await db.commit()
+
+    response = RedirectResponse(url="/login", status_code=303)
+    response.delete_cookie(SESSION_COOKIE)
+    return response
+
+
+@app.get("/invite/{token}", response_class=HTMLResponse)
+async def invite_page(
+    request: Request,
+    token: str,
+    db: AsyncSession = Depends(get_db),
+):
+    invite = await validate_invite(token, db)
+    if invite is None:
+        return templates.TemplateResponse("error.html", {
+            "request": request,
+            "title": "Invalid Invite",
+            "message": "This invite link is invalid, expired, or has already been used.",
+            "version": __version__,
+        }, status_code=400)
+
+    return templates.TemplateResponse("register.html", {
+        "request": request,
+        "token": token,
+        "invite_email": invite.email or "",
+        "version": __version__,
+    })
+
+
+@app.post("/register")
+async def register_submit(
+    request: Request,
+    token: str = Form(...),
+    email: str = Form(...),
+    display_name: str = Form(...),
+    password: str = Form(...),
+    db: AsyncSession = Depends(get_db),
+):
+    invite = await validate_invite(token, db)
+    if invite is None:
+        raise HTTPException(status_code=400, detail="Invalid or expired invite.")
+
+    # Check if email already taken
+    existing = await db.execute(select(User).where(User.email == email))
+    if existing.scalar_one_or_none() is not None:
+        return templates.TemplateResponse("register.html", {
+            "request": request,
+            "token": token,
+            "invite_email": invite.email or "",
+            "error": "An account with this email already exists.",
+            "version": __version__,
+        }, status_code=400)
+
+    if len(password) < 8:
+        return templates.TemplateResponse("register.html", {
+            "request": request,
+            "token": token,
+            "invite_email": invite.email or "",
+            "error": "Password must be at least 8 characters.",
+            "version": __version__,
+        }, status_code=400)
+
+    user = User(
+        id=str(uuid.uuid4()),
+        email=email,
+        display_name=display_name,
+        password_hash=hash_password(password),
+        is_admin=False,
+    )
+    db.add(user)
+
+    invite.used_by = user.id
+    invite.used_at = datetime.now(timezone.utc)
+    await db.commit()
+
+    session_token = await create_session(user.id, db)
+    response = RedirectResponse(url="/", status_code=303)
+    response.set_cookie(
+        key=SESSION_COOKIE,
+        value=session_token,
+        httponly=True,
+        samesite="strict",
+        max_age=86400,
+    )
+    return response
+
+
+# ---------------------------------------------------------------------------
+# MAIN ROUTES
+# ---------------------------------------------------------------------------
+
+@app.get("/", response_class=HTMLResponse)
+async def dashboard(request: Request, db: AsyncSession = Depends(get_db)):
+    user = await get_current_user(request, db)
+    if user is None:
+        return RedirectResponse(url="/login", status_code=303)
+
+    genomes_result = await db.execute(
+        select(Genome).where(Genome.user_id == user.id).order_by(Genome.upload_date.desc())
+    )
+    genomes = genomes_result.scalars().all()
+
+    analyses_result = await db.execute(
+        select(Analysis).where(Analysis.user_id == user.id).order_by(Analysis.created_at.desc())
+    )
+    analyses = analyses_result.scalars().all()
+
+    reports_result = await db.execute(
+        select(Report).where(Report.user_id == user.id).order_by(Report.created_at.desc())
+    )
+    reports = reports_result.scalars().all()
+
+    return templates.TemplateResponse("dashboard.html", {
+        "request": request,
+        "user": user,
+        "genomes": genomes,
+        "analyses": analyses,
+        "reports": reports,
+        "version": __version__,
+    })
+
+
+@app.get("/upload", response_class=HTMLResponse)
+async def upload_page(request: Request, db: AsyncSession = Depends(get_db)):
+    user = await get_current_user(request, db)
+    if user is None:
+        return RedirectResponse(url="/login", status_code=303)
+
+    return templates.TemplateResponse("upload.html", {
+        "request": request,
+        "user": user,
+        "version": __version__,
+    })
+
+
+@app.post("/upload")
+async def upload_submit(
+    request: Request,
+    file: UploadFile,
+    db: AsyncSession = Depends(get_db),
+):
+    user = await get_current_user(request, db)
+    if user is None:
+        return RedirectResponse(url="/login", status_code=303)
+
+    if not file.filename:
+        raise HTTPException(status_code=400, detail="No file selected.")
+
+    # Detect format from filename
+    fname_lower = file.filename.lower()
+    if fname_lower.endswith(".vcf") or fname_lower.endswith(".vcf.gz"):
+        fmt = "vcf"
+    elif fname_lower.endswith(".23andme.txt") or "23andme" in fname_lower:
+        fmt = "23andme"
+    elif fname_lower.endswith(".txt") or fname_lower.endswith(".csv"):
+        fmt = "ancestry"
+    else:
+        fmt = "unknown"
+
+    # Save file to uploads/{user_id}/
+    user_upload_dir = settings.upload_path / user.id
+    user_upload_dir.mkdir(parents=True, exist_ok=True)
+
+    file_id = str(uuid.uuid4())
+    safe_name = file.filename.replace("/", "_").replace("\\", "_")
+    dest_path = user_upload_dir / f"{file_id}_{safe_name}"
+
+    sha256 = hashlib.sha256()
+    file_size = 0
+
+    async with aiofiles.open(str(dest_path), "wb") as f:
+        while True:
+            chunk = await file.read(1024 * 64)
+            if not chunk:
+                break
+            sha256.update(chunk)
+            file_size += len(chunk)
+            await f.write(chunk)
+
+    if file_size == 0:
+        dest_path.unlink(missing_ok=True)
+        raise HTTPException(status_code=400, detail="Uploaded file is empty.")
+
+    genome = Genome(
+        id=file_id,
+        user_id=user.id,
+        filename=file.filename,
+        file_path=str(dest_path),
+        format=fmt,
+        snp_count=0,
+        parse_status="uploaded",
+        file_hash=sha256.hexdigest(),
+    )
+    db.add(genome)
+    await db.commit()
+
+    return RedirectResponse(url=f"/analyze-start/{genome.id}", status_code=303)
+
+
+@app.get("/analyze-start/{genome_id}", response_class=HTMLResponse)
+async def analyze_start_page(
+    request: Request,
+    genome_id: str,
+    db: AsyncSession = Depends(get_db),
+):
+    user = await get_current_user(request, db)
+    if user is None:
+        return RedirectResponse(url="/login", status_code=303)
+
+    result = await db.execute(
+        select(Genome).where(Genome.id == genome_id, Genome.user_id == user.id)
+    )
+    genome = result.scalar_one_or_none()
+    if genome is None:
+        raise HTTPException(status_code=404, detail="Genome not found.")
+
+    return templates.TemplateResponse("analyze_start.html", {
+        "request": request,
+        "user": user,
+        "genome": genome,
+        "version": __version__,
+    })
+
+
+@app.post("/analyze/{genome_id}")
+async def analyze_submit(
+    request: Request,
+    genome_id: str,
+    db: AsyncSession = Depends(get_db),
+):
+    user = await get_current_user(request, db)
+    if user is None:
+        return RedirectResponse(url="/login", status_code=303)
+
+    result = await db.execute(
+        select(Genome).where(Genome.id == genome_id, Genome.user_id == user.id)
+    )
+    genome = result.scalar_one_or_none()
+    if genome is None:
+        raise HTTPException(status_code=404, detail="Genome not found.")
+
+    analysis = Analysis(
+        id=str(uuid.uuid4()),
+        genome_id=genome.id,
+        user_id=user.id,
+        status="pending",
+        progress_pct=0.0,
+        current_step="Queued for analysis",
+    )
+    db.add(analysis)
+    await db.commit()
+
+    # Fire off the background analysis task
+    asyncio.create_task(run_analysis(analysis.id, genome.id, user.id))
+
+    return RedirectResponse(url=f"/analysis/{analysis.id}", status_code=303)
+
+
+@app.get("/analysis/{analysis_id}", response_class=HTMLResponse)
+async def analysis_progress_page(
+    request: Request,
+    analysis_id: str,
+    db: AsyncSession = Depends(get_db),
+):
+    user = await get_current_user(request, db)
+    if user is None:
+        return RedirectResponse(url="/login", status_code=303)
+
+    result = await db.execute(
+        select(Analysis).where(Analysis.id == analysis_id, Analysis.user_id == user.id)
+    )
+    analysis = result.scalar_one_or_none()
+    if analysis is None:
+        raise HTTPException(status_code=404, detail="Analysis not found.")
+
+    return templates.TemplateResponse("analysis_progress.html", {
+        "request": request,
+        "user": user,
+        "analysis": analysis,
+        "version": __version__,
+    })
+
+
+@app.get("/api/analysis/{analysis_id}/progress")
+async def analysis_progress_sse(
+    request: Request,
+    analysis_id: str,
+    db: AsyncSession = Depends(get_db),
+):
+    user = await get_current_user(request, db)
+    if user is None:
+        raise HTTPException(status_code=401, detail="Not authenticated.")
+
+    async def event_stream():
+        from genevault.database import async_session_factory
+
+        last_pct = -1.0
+        last_step = ""
+
+        while True:
+            async with async_session_factory() as session:
+                result = await session.execute(
+                    select(Analysis).where(Analysis.id == analysis_id)
+                )
+                analysis = result.scalar_one_or_none()
+
+                if analysis is None:
+                    yield _sse_event({"error": "Analysis not found"})
+                    return
+
+                if analysis.user_id != user.id:
+                    yield _sse_event({"error": "Access denied"})
+                    return
+
+                changed = (analysis.progress_pct != last_pct or analysis.current_step != last_step)
+                if changed:
+                    last_pct = analysis.progress_pct
+                    last_step = analysis.current_step
+
+                    event_data = {
+                        "status": analysis.status,
+                        "progress": analysis.progress_pct,
+                        "step": analysis.current_step,
+                        "matched_snps": analysis.matched_snps,
+                        "significant_snps": analysis.significant_snps,
+                    }
+
+                    if analysis.status == "complete":
+                        # Find the first report for redirect
+                        rpt = await session.execute(
+                            select(Report).where(Report.analysis_id == analysis_id)
+                        )
+                        report = rpt.scalar_one_or_none()
+                        if report:
+                            event_data["redirect"] = f"/report/{report.id}"
+                        else:
+                            event_data["redirect"] = "/"
+
+                        yield _sse_event(event_data)
+                        return
+
+                    if analysis.status == "error":
+                        event_data["error"] = analysis.error_message or "Unknown error"
+                        yield _sse_event(event_data)
+                        return
+
+                    yield _sse_event(event_data)
+
+            await asyncio.sleep(1)
+
+    return StreamingResponse(
+        event_stream(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+def _sse_event(data: dict) -> str:
+    return f"data: {json.dumps(data)}\n\n"
+
+
+@app.get("/report/{report_id}", response_class=HTMLResponse)
+async def report_view(
+    request: Request,
+    report_id: str,
+    db: AsyncSession = Depends(get_db),
+):
+    user = await get_current_user(request, db)
+    if user is None:
+        return RedirectResponse(url="/login", status_code=303)
+
+    result = await db.execute(
+        select(Report).where(Report.id == report_id, Report.user_id == user.id)
+    )
+    report = result.scalar_one_or_none()
+    if report is None:
+        raise HTTPException(status_code=404, detail="Report not found.")
+
+    # Fetch all reports for this analysis (for tab navigation)
+    all_reports_result = await db.execute(
+        select(Report).where(Report.analysis_id == report.analysis_id).order_by(Report.report_type)
+    )
+    all_reports = all_reports_result.scalars().all()
+
+    # Fetch the associated genome for chat link
+    analysis_result = await db.execute(
+        select(Analysis).where(Analysis.id == report.analysis_id)
+    )
+    analysis = analysis_result.scalar_one_or_none()
+
+    return templates.TemplateResponse("report.html", {
+        "request": request,
+        "user": user,
+        "report": report,
+        "all_reports": all_reports,
+        "analysis": analysis,
+        "version": __version__,
+    })
+
+
+@app.get("/report/{report_id}/pdf")
+async def report_pdf(
+    request: Request,
+    report_id: str,
+    db: AsyncSession = Depends(get_db),
+):
+    user = await get_current_user(request, db)
+    if user is None:
+        return RedirectResponse(url="/login", status_code=303)
+
+    result = await db.execute(
+        select(Report).where(Report.id == report_id, Report.user_id == user.id)
+    )
+    report = result.scalar_one_or_none()
+    if report is None:
+        raise HTTPException(status_code=404, detail="Report not found.")
+
+    if not report.pdf_path or not Path(report.pdf_path).exists():
+        raise HTTPException(status_code=404, detail="PDF not yet generated.")
+
+    return FileResponse(
+        report.pdf_path,
+        media_type="application/pdf",
+        filename=f"genevault-report-{report.report_type}-{report_id[:8]}.pdf",
+    )
+
+
+@app.get("/chat/{genome_id}", response_class=HTMLResponse)
+async def chat_page(
+    request: Request,
+    genome_id: str,
+    db: AsyncSession = Depends(get_db),
+):
+    user = await get_current_user(request, db)
+    if user is None:
+        return RedirectResponse(url="/login", status_code=303)
+
+    result = await db.execute(
+        select(Genome).where(Genome.id == genome_id, Genome.user_id == user.id)
+    )
+    genome = result.scalar_one_or_none()
+    if genome is None:
+        raise HTTPException(status_code=404, detail="Genome not found.")
+
+    messages_result = await db.execute(
+        select(ChatMessage)
+        .where(ChatMessage.genome_id == genome_id, ChatMessage.user_id == user.id)
+        .order_by(ChatMessage.created_at.asc())
+    )
+    messages = messages_result.scalars().all()
+
+    return templates.TemplateResponse("chat.html", {
+        "request": request,
+        "user": user,
+        "genome": genome,
+        "messages": messages,
+        "version": __version__,
+    })
+
+
+@app.post("/api/chat/{genome_id}")
+async def chat_submit(
+    request: Request,
+    genome_id: str,
+    db: AsyncSession = Depends(get_db),
+):
+    user = await get_current_user(request, db)
+    if user is None:
+        raise HTTPException(status_code=401, detail="Not authenticated.")
+
+    result = await db.execute(
+        select(Genome).where(Genome.id == genome_id, Genome.user_id == user.id)
+    )
+    genome = result.scalar_one_or_none()
+    if genome is None:
+        raise HTTPException(status_code=404, detail="Genome not found.")
+
+    body = await request.json()
+    user_message = body.get("message", "").strip()
+    if not user_message:
+        raise HTTPException(status_code=400, detail="Message cannot be empty.")
+
+    # Save user message
+    user_msg = ChatMessage(
+        id=str(uuid.uuid4()),
+        user_id=user.id,
+        genome_id=genome_id,
+        role="user",
+        content=user_message,
+    )
+    db.add(user_msg)
+    await db.commit()
+
+    # Build conversation history for Claude
+    history_result = await db.execute(
+        select(ChatMessage)
+        .where(ChatMessage.genome_id == genome_id, ChatMessage.user_id == user.id)
+        .order_by(ChatMessage.created_at.asc())
+    )
+    history = history_result.scalars().all()
+
+    # Get reports for context
+    analyses_result = await db.execute(
+        select(Analysis).where(Analysis.genome_id == genome_id, Analysis.user_id == user.id)
+    )
+    analyses = analyses_result.scalars().all()
+    analysis_ids = [a.id for a in analyses]
+
+    report_context = ""
+    if analysis_ids:
+        reports_result = await db.execute(
+            select(Report).where(Report.analysis_id.in_(analysis_ids))
+        )
+        reports = reports_result.scalars().all()
+        for rpt in reports:
+            report_context += f"\n--- {rpt.report_type} Report ---\n{rpt.content_md}\n"
+
+    # Call Claude
+    try:
+        from anthropic import AsyncAnthropic
+
+        client = AsyncAnthropic(api_key=settings.ANTHROPIC_API_KEY)
+
+        system_prompt = (
+            "You are GeneVault, a genetic health analysis assistant. "
+            "You help users understand their genetic data, SNP analysis results, "
+            "and health implications. Be accurate, cite specific variants when relevant, "
+            "and always remind users that genetic data is for informational purposes only "
+            "and should not replace professional medical advice.\n\n"
+            f"Genome file: {genome.filename} ({genome.format} format, {genome.snp_count} SNPs)\n"
+        )
+        if report_context:
+            system_prompt += f"\nAnalysis reports for reference:\n{report_context}"
+
+        messages = []
+        for msg in history:
+            messages.append({"role": msg.role, "content": msg.content})
+
+        response = await client.messages.create(
+            model="claude-sonnet-4-20250514",
+            max_tokens=2048,
+            system=system_prompt,
+            messages=messages,
+        )
+
+        assistant_text = response.content[0].text
+
+    except Exception as e:
+        logger.error("Claude API error: %s", e)
+        assistant_text = (
+            "I'm sorry, I encountered an error connecting to the AI service. "
+            "Please try again in a moment."
+        )
+
+    # Save assistant message
+    assistant_msg = ChatMessage(
+        id=str(uuid.uuid4()),
+        user_id=user.id,
+        genome_id=genome_id,
+        role="assistant",
+        content=assistant_text,
+    )
+    db.add(assistant_msg)
+    await db.commit()
+
+    return {"role": "assistant", "content": assistant_text}
+
+
+# ---------------------------------------------------------------------------
+# ADMIN ROUTES
+# ---------------------------------------------------------------------------
+
+@app.get("/admin", response_class=HTMLResponse)
+async def admin_page(request: Request, db: AsyncSession = Depends(get_db)):
+    user = await get_current_user(request, db)
+    if user is None or not user.is_admin:
+        return RedirectResponse(url="/login", status_code=303)
+
+    users_result = await db.execute(select(User).order_by(User.created_at.desc()))
+    users = users_result.scalars().all()
+
+    invites_result = await db.execute(select(Invite).order_by(Invite.created_at.desc()))
+    invites = invites_result.scalars().all()
+
+    return templates.TemplateResponse("admin.html", {
+        "request": request,
+        "user": user,
+        "users": users,
+        "invites": invites,
+        "version": __version__,
+    })
+
+
+@app.post("/admin/invite")
+async def admin_create_invite(
+    request: Request,
+    email: str = Form(default=""),
+    db: AsyncSession = Depends(get_db),
+):
+    user = await get_current_user(request, db)
+    if user is None or not user.is_admin:
+        return RedirectResponse(url="/login", status_code=303)
+
+    token = await create_invite(user.id, email if email.strip() else None, db)
+    invite_url = f"{request.base_url}invite/{token}"
+
+    return RedirectResponse(url=f"/admin?invite_url={invite_url}", status_code=303)
+
+
+@app.post("/admin/delete-user/{user_id}")
+async def admin_delete_user(
+    request: Request,
+    user_id: str,
+    db: AsyncSession = Depends(get_db),
+):
+    admin = await get_current_user(request, db)
+    if admin is None or not admin.is_admin:
+        return RedirectResponse(url="/login", status_code=303)
+
+    if user_id == admin.id:
+        raise HTTPException(status_code=400, detail="Cannot delete your own account.")
+
+    result = await db.execute(select(User).where(User.id == user_id))
+    target_user = result.scalar_one_or_none()
+    if target_user is None:
+        raise HTTPException(status_code=404, detail="User not found.")
+
+    # Move user upload directory to AI-Pre-Trash
+    import shutil
+    user_upload_dir = settings.upload_path / user_id
+    if user_upload_dir.exists():
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        trash_dir = Path("/home/user/RAID/AI-Pre-Trash/genevault") / timestamp
+        trash_dir.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(user_upload_dir), str(trash_dir / user_id))
+
+    await db.delete(target_user)
+    await db.commit()
+
+    return RedirectResponse(url="/admin", status_code=303)
+
+
+# ---------------------------------------------------------------------------
+# BACKGROUND ANALYSIS TASK
+# ---------------------------------------------------------------------------
+
+async def run_analysis(analysis_id: str, genome_id: str, user_id: str) -> None:
+    """Background task: runs the full genetic analysis pipeline via AnalysisOrchestrator."""
+    from genevault.analysis.orchestrator import AnalysisOrchestrator
+    from genevault.database import async_session_factory
+
+    async def _update(session: AsyncSession, **kwargs):
+        result = await session.execute(select(Analysis).where(Analysis.id == analysis_id))
+        analysis = result.scalar_one_or_none()
+        if analysis is None:
+            return
+        for k, v in kwargs.items():
+            setattr(analysis, k, v)
+        await session.commit()
+
+    async def progress_callback(pct: int, step: str, detail: str):
+        async with async_session_factory() as db:
+            updates = {
+                "progress_pct": float(pct),
+                "current_step": f"{step} {detail}".strip() if detail else step,
+            }
+            if pct == 25:
+                # After matching phase, update match stats from detail string
+                pass
+            await _update(db, **updates)
+
+    try:
+        # Mark as running
+        async with async_session_factory() as db:
+            await _update(
+                db,
+                status="running",
+                started_at=datetime.now(timezone.utc),
+                progress_pct=0.0,
+                current_step="Starting analysis...",
+            )
+
+        # Get genome file path
+        async with async_session_factory() as db:
+            result = await db.execute(select(Genome).where(Genome.id == genome_id))
+            genome = result.scalar_one_or_none()
+            if genome is None:
+                raise ValueError(f"Genome {genome_id} not found")
+            genome_file_path = genome.file_path
+
+        # Run the full orchestrator pipeline
+        orchestrator = AnalysisOrchestrator(
+            anthropic_api_key=settings.ANTHROPIC_API_KEY,
+            clinvar_db_path=str(settings.clinvar_db_path),
+        )
+
+        async with async_session_factory() as db:
+            reports = await orchestrator.run_full_analysis(
+                genome_file_path=genome_file_path,
+                analysis_id=analysis_id,
+                user_id=user_id,
+                db_session=db,
+                progress_callback=progress_callback,
+            )
+            await db.commit()
+
+        # Update genome record with parse info
+        async with async_session_factory() as db:
+            result = await db.execute(select(Genome).where(Genome.id == genome_id))
+            genome = result.scalar_one_or_none()
+            if genome:
+                genome.parse_status = "parsed"
+                await db.commit()
+
+        # Mark complete
+        async with async_session_factory() as db:
+            await _update(
+                db,
+                progress_pct=100.0,
+                current_step="Analysis complete",
+                status="complete",
+                completed_at=datetime.now(timezone.utc),
+            )
+
+    except Exception as e:
+        logger.exception("Analysis %s failed: %s", analysis_id, e)
+        try:
+            async with async_session_factory() as db:
+                await _update(
+                    db,
+                    status="error",
+                    current_step="Analysis failed",
+                    error_message=str(e),
+                )
+        except Exception:
+            logger.exception("Failed to update analysis error status")

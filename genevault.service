@@ -1,0 +1,19 @@
+[Unit]
+Description=GeneVault Genetic Health Analysis
+After=network.target
+
+[Service]
+Type=simple
+User=user
+Group=user
+WorkingDirectory=/home/user/RAID/Development/Projects/portfolio/genevault
+Environment="PATH=/home/user/miniconda3/envs/genevault/bin:/usr/local/bin:/usr/bin"
+EnvironmentFile=-/home/user/RAID/Development/Projects/portfolio/genevault/.env
+ExecStart=/home/user/miniconda3/envs/genevault/bin/uvicorn genevault.main:app --host 0.0.0.0 --port 19847 --workers 2
+Restart=on-failure
+RestartSec=10
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

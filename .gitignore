@@ -1,0 +1,13 @@
+data/db/
+data/clinvar/
+data/pharmgkb/
+uploads/
+.env
+__pycache__/
+*.pyc
+*.pyo
+archive/
+*.egg-info/
+dist/
+build/
+.pytest_cache/
