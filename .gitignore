@@ -11,3 +11,8 @@ archive/
 dist/
 build/
 .pytest_cache/
+.env.*
+!.env.example
+node_modules/
+.venv/
+venv/
